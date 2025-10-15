@@ -1,3 +1,5 @@
+import java.util.Objects;
+
 public class KeyValue {
     private String key;
     private String value;
@@ -29,5 +31,18 @@ public class KeyValue {
                 "key='" + key + '\'' +
                 ", value='" + value + '\'' +
                 '}';
+    }
+
+    @Override
+    public boolean equals(Object object) {
+        if (this == object) return true;
+        if (object == null || getClass() != object.getClass()) return false;
+        KeyValue keyValue = (KeyValue) object;
+        return Objects.equals(key, keyValue.key);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hashCode(key);
     }
 }
