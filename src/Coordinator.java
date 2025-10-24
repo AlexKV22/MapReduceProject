@@ -1,3 +1,4 @@
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.ObjectInputStream;
@@ -5,6 +6,8 @@ import java.io.ObjectOutputStream;
 import java.io.OutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -15,8 +18,12 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 public class Coordinator {
+    private final Logger logger = Logger.getLogger("Coordinator");
+
     private final ExecutorService listenerExecutor;
 
     private final int countReduce;
@@ -44,18 +51,18 @@ public class Coordinator {
         listenerExecutor = Executors.newSingleThreadExecutor();
     }
 
-    public void start(List<String> files) {
+    public void start(List<String> files) throws IOException {
         initCoordinator();
         prepareMapTasks(files);
         listen();
     }
 
-    private void initCoordinator() {
+    private void initCoordinator() throws IOException {
         try {
             serverSocket = new ServerSocket(5050);
             serverSocket.setSoTimeout(2000);
         } catch (IOException e) {
-            throw new RuntimeException("Could not initialize server socket", e);
+            throw new IOException("Could not initialize server socket", e);
         }
     }
 
@@ -70,15 +77,21 @@ public class Coordinator {
     }
 
     private void listen() {
+        ExecutorService workerPool = Executors.newCachedThreadPool();
         while (stopAsyncCoordinator) {
-            try (ExecutorService workerPool = Executors.newCachedThreadPool())
+            try
             {
                 Socket socket = serverSocket.accept();
                 workerPool.submit(() -> handleWorker(socket));
-            } catch (IOException e) {
-                createFinalResult();
+            } catch (SocketTimeoutException e) {
+                logger.log(Level.INFO, "Timeout accept over, app closer");
                 stopAsyncCoordinator = false;
+                createFinalResult();
+                workerPool.shutdown();
                 stopCoordinator();
+            } catch (IOException e) {
+                logger.log(Level.WARNING, "Error accept serverSocket");
+                stopAsyncCoordinator = false;
             }
         }
     }
@@ -97,9 +110,17 @@ public class Coordinator {
                     process(request, objectOutputStream);
                 }
             }
+        } catch (SocketTimeoutException e) {
+            logger.log(Level.INFO, "Timeout wait object from worker accept over", e);
+        } catch (EOFException | SocketException e) {
+            logger.log(Level.INFO, "Worker disconnect with address " + socket.getRemoteSocketAddress());
+            connections.remove(numberConnection.get());
+            numberConnection.decrementAndGet();
         } catch (IOException e) {
+            logger.log(Level.WARNING, "Error accept worker socket", e);
             throw new RuntimeException("Could not create IO");
         } catch (ClassNotFoundException e) {
+            logger.log(Level.WARNING, "Error cast object", e);
             throw new RuntimeException("Could not deserialize class");
         }
     }
@@ -135,6 +156,7 @@ public class Coordinator {
                 objectOutputStream.flush();
             }
         } catch (IOException e) {
+            logger.log(Level.WARNING, "Error processing request");
             throw new RuntimeException("Could not process request", e);
         }
     }
@@ -174,6 +196,7 @@ public class Coordinator {
             }
             serverSocket.close();
         } catch (IOException e) {
+            logger.log(Level.WARNING, "Error closing server socket", e);
             throw new RuntimeException("Could not close server socket", e);
         }
     }

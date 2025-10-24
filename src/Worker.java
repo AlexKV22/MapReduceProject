@@ -16,7 +16,10 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 public class Worker implements Runnable {
     private Socket socket;
@@ -27,10 +30,11 @@ public class Worker implements Runnable {
     private ObjectOutputStream objectOutputStream;
     private OutputStream outputStream;
     private InputStream inputStream;
+    private Logger logger = Logger.getLogger("Worker");
 
 
     private List<KeyValue> map(List<String> str) {
-        List<String> list = str.stream().map(line -> line.split("[\\W_]+")).flatMap(Arrays::stream).toList();
+        List<String> list = str.stream().filter(line -> !line.isEmpty()).filter(Objects::nonNull).map(line -> line.split("[\\W_]+")).flatMap(Arrays::stream).toList();
         List<KeyValue> result = new ArrayList<>();
         for (String word : list) {
             result.add(new KeyValue(word, "1"));
@@ -38,13 +42,17 @@ public class Worker implements Runnable {
         return result;
     }
 
-    private Map<String, Integer> reduce() {
+    private Map<String, Integer> reduce(){
         Map<String, Integer> reduceResult = new HashMap<>();
         Set<String> tempFile = reduceTask.getTempFile();
         if (tempFile.isEmpty()) {
             return reduceResult;
         }
         for (String path : tempFile) {
+            if (path == null || path.isEmpty()) {
+                logger.log(Level.INFO, "path is null or empty, miss this path");
+                continue;
+            }
             try (BufferedReader br = new BufferedReader(new FileReader(path))) {
                 String line;
                 while ((line = br.readLine()) != null) {
@@ -54,7 +62,7 @@ public class Worker implements Runnable {
                     reduceResult.put(key, reduceResult.get(key) + 1);
                 }
             } catch (FileNotFoundException e) {
-                throw new RuntimeException("File not found", e);
+                logger.warning("File not found: " + path);
             } catch (IOException e) {
                 throw new RuntimeException("Error reading file", e);
             }
@@ -111,11 +119,11 @@ public class Worker implements Runnable {
     @Override
     public void run() {
         initWorker();
-        try {
-            while (running) {
-                sendMessageForCoordinator(MessageType.READY);
-                Thread.sleep(200);
-                Message message = (Message) getTaskFromCoordinator();
+        while (running) {
+            sendMessageForCoordinator(MessageType.READY);
+            Object taskFromCoordinator = getTaskFromCoordinator();
+            if (taskFromCoordinator != null) {
+                Message message = (Message) taskFromCoordinator;
                 if (message.getMessageType() == MessageType.MAP) {
                     mapTask = (MapTask) message.getTask();
                     List<String> file = getFileTextLines(mapTask.getFilePath());
@@ -133,8 +141,6 @@ public class Worker implements Runnable {
                     continue;
                 }
             }
-        } catch (InterruptedException e) {
-            throw new RuntimeException("Interrupted", e);
         }
     }
 
